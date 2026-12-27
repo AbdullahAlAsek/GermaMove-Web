@@ -1,0 +1,10 @@
+GermaMove 4.5 – local generated speech data
+No device speech synthesis or external speech API. The models are not recorded or cloned voices of Asek, Suma or any other player.
+
+German: Piper de_DE-mls-medium, trained on Multilingual LibriSpeech German, OpenSLR 94, CC BY 4.0. https://openslr.org/94/
+English: Piper en_GB-vctk-medium, trained on CSTR VCTK 0.92, CC BY 4.0, University of Edinburgh; English base model Hi-Fi TTS reader 92, Cori Samuel. https://datashare.ed.ac.uk/handle/10283/3443
+Model weights and configuration source: https://huggingface.co/rhasspy/piper-voices
+License: https://creativecommons.org/licenses/by/4.0/ . The original model cards are included in source; weights are repackaged as compressed JavaScript chunks, with no modification to model parameters.
+
+Runtime: ONNX Runtime Web 1.18.0, MIT, Microsoft Corporation. Source: https://github.com/microsoft/onnxruntime/tree/v1.18.0
+Phonemization: @diffusionstudio/piper-wasm 1.0.0, Piper phonemize and eSpeak NG. Includes open-source components subject to their own licenses (including GPL for eSpeak NG). Build instructions and upstream source links in PHONEMIZER-BUILD.md. See https://github.com/wide-video/piper-wasm and https://github.com/rhasspy/piper-phonemize and https://github.com/rhasspy/espeak-ng .
