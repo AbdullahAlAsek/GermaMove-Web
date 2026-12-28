@@ -4608,6 +4608,7 @@ void main(){
    else if(vG>104.5&&vG<105.5)col=sand*L;
    else {
      vec3 under=vG<101.5?sand:vG>105.5?mix(earth,vec3(.51,.46,.37),.46):earth;
+     if(uClimate>4.5&&vG>105.5)under=grass*vec3(.86,.885,.92);
      col=mix(under,grass,grassCoverage(vQ,b.r,dist))*L;
    }
  }else if(vG>=101.5&&vG<103.5){
@@ -4968,6 +4969,13 @@ var FS_TEX = PREC + 'uniform sampler2D uTex;uniform vec3 uFog;uniform float uFog
   'if(uMul>0.5){vec3 F=mix(vec3(1.0-tx.a)+tx.rgb*vC.rgb*1.1,vec3(1.0),f);gl_FragColor=vec4(F*0.5,1.0);}else if(uAdd>0.5){gl_FragColor=vec4(t.rgb*t.a*(1.0-f),1.0);}else{gl_FragColor=vec4(mix(c,uFog,f),uMatte>0.5?0.0:t.a);}}';
 // sky: gradient, sun halo and disk, drifting procedural clouds, stars
 var VS_SKY = 'attribute vec3 aP;uniform mat4 uVP;varying vec3 vD;void main(){vD=aP;vec4 p=uVP*vec4(aP,1.0);gl_Position=vec4(p.xy,p.w*0.9999,p.w);}';
+// Hands single functions of the city material to the mountain shader.
+GD.lawnShader=names=>names.map(name=>{
+ const from=FS_LIT.search(new RegExp('(vec3|float) '+name+'\\('));let i=FS_LIT.indexOf('{',from),depth=0;
+ if(from<0)throw Error('shader part '+name);
+ do{const c=FS_LIT[i++];if(c==='{')depth++;else if(c==='}')depth--}while(depth);
+ return FS_LIT.slice(from,i)
+}).join('\n');
 var FS_SKY=PREC+`uniform vec3 uTop,uHor,uFog,uSunD,uSunC;
 uniform float uSunOn,uCloud,uTime,uStars,uOver;
 uniform sampler2D uNoiseMap,uSkyPhoto;
@@ -28743,6 +28751,19 @@ GD.shoreMesh=function(M,R,F,H,sc){
    if(i%3===0){zones.push(a);plantPoints.push(a)}
   }
  }
+ // The footpaths of the northern houses used to end at the edge of the town
+ // lawn. They run on to the pavement with the same worn earth.
+ if(M.def.life&&!sc.snow)for(const [x0,z0,x1,z1] of GD.Alps.lanes(M)){
+  if(z0>-34||z1<-34)continue;
+  const dx=x1-x0,dz=z1-z0,l=Math.hypot(dx,dz),nx=-dz/l,nz=dx/l,n=Math.ceil(l/1.5);let last;
+  for(let j=0;j<=n;j++){
+   const x=x0+dx*j/n,z=z0+dz*j/n,w=1+.10*Math.sin(x*.83+z*1.7)+.07*Math.sin(z*2.9-x*.6);
+   const row=[[-1.55,1],[-1.12,.66],[-.72,.10],[0,0],[.72,.10],[1.12,.66],[1.55,1]].map(([o,g])=>[[x+nx*o*w,H(x+nx*o*w,z+nz*o*w)+.03,z+nz*o*w],[0,1,0],[g,0,0,106]]);
+   const safe=z>-36.5&&clear(x,z)&&clear(x+nx*1.8,z+nz*1.8)&&clear(x-nx*1.8,z-nz*1.8);
+   if(last&&safe&&last.safe)for(let k=1;k<row.length;k++)for(const q of [last.row[k-1],row[k-1],row[k],last.row[k-1],row[k],last.row[k]])F.v(...q);
+   last={row,safe}
+  }
+ }
  // Soft dusty margins on narrow rural lanes and walking/cycle trails. The
  // material fades into grass outside the actual road polygon only.
  let verges=0,dryPlants=[];
@@ -29176,6 +29197,16 @@ A.lots=[
  [411,-31,2],[465,-27,0],[512,-26,1],[584,-28,2],[653,-26,2],
  [761,-28,0],[878,-31,2],[1005,-29,2],[1154,-27,2],[1290,-27,2],[1438,-28,0]
 ];
+// Footpaths from the front doors to their street, and across the meadow to the
+// lake. The mountain map, the city lawn and the grass blades share this list.
+A.lanes=M=>A.laneList||=[
+ ...A.lots.filter(([x])=>x<=704).map(([x,z])=>{const n=L.nearest(M,{x,y:z});return [x,z,n.x,n.y]}),
+ ...[[[278,-204],[290,-199],[303,-198],[324,-201],[341,-207],[354,-202],[366,-184],[380,-166],[389,-137],[425,-113],[443,-117]],
+  [[379,-504],[400,-505],[421,-515],[429,-527]]].flatMap(p=>p.slice(1).map((q,i)=>[...p[i],...q]))
+];
+A.onLane=(M,x,z,w)=>A.lanes(M).some(([a,b,c,d])=>{
+ const u=c-a,v=d-b,t=clamp(((x-a)*u+(z-b)*v)/(u*u+v*v||1),0,1);return (x-a-t*u)**2+(z-b-t*v)**2<w*w
+});
 A.wayfinding=(ctx,uv)=>{
  for(const [i,title,sub] of [[0,'←  Alpen','Bergsee · Seeblick'],[1,'↑  Bergsee','Villa Seeblick  →'],[2,'↑  Lindquellau','Zentrum'],[3,'↑  Alpen','Bergsee · Höhenweg']]){
   const x=1024+256*i,y=1936;
@@ -29398,6 +29429,9 @@ A.form=async()=>{
    const rim=Math.max(0,138-x,x-215,Math.abs(z+224)-39);
    height+=(datum-height)*(1-ramp(rim/14))
   }
+  // The first row behind the town meets the street level exactly. It used to
+  // lie one survey unit lower, a hidden kerb along the whole northern edge.
+  if(z<-34&&z>-39&&x>-80&&x<1630&&A.road(x,z)>18)height=datum;
   a[n]=Math.round(height*12);
   ao[n]=Math.round(ao[n]+(196-ao[n])*blend*u)
  }
@@ -29451,7 +29485,7 @@ A.surface=(x,z,prev=0)=>{
  if(!A.ready)return A.grade(z);
  const d=A.road(x,z);
  if(d<9.46)return A.grade(z);
- const y=floor(x-OX,z-OZ,prev+datum)-datum;
+ const y=(floor(x-OX,z-OZ,prev+datum)-datum)*(z>-36?ramp((-34-z)*.5):1);
  return d<12?A.grade(z)+(y-A.grade(z))*ramp((d-9.46)/2.54):y
 };
 A.clear=(p,x,z)=>{
@@ -29471,7 +29505,10 @@ A.clear=(p,x,z)=>{
    // A per-frame height allowance let slow bikes scale almost vertical faces.
    // Test both the gradient in the travel direction and the cross-slope.
    const maxGrade=p.walk?.86:.48;
-   if(Math.abs(b-a)>maxGrade*step+.00001||A.slope(x,z)>maxGrade+.035)return false
+   // Measure the gradient over a stride. Within one frame a two-centimetre
+   // lip would otherwise count as a cliff and stop the walker on flat grass.
+   const k=Math.max(1,.45/step),far=k===1?b:A.surface(p.x+(x-p.x)*k,p.y+(z-p.y)*k,a);
+   if(Math.abs(far-a)>maxGrade*step*k+.00001||Math.abs(b-a)>maxGrade*step+.16||A.slope(x,z)>maxGrade+.035)return false
  }
  return !collide(u,v,b+datum,p.walk?.222:.54)
 };
@@ -29699,6 +29736,60 @@ void main(){
  vec3 col=base*shade*ao*(1.-fade*.45*exp(-feet*feet*2.7));
  gl_FragColor=vec4(air(col,r)*mix(vec3(1.),vec3(.236,.312,.436),dark),1.);
 }`;
+// The town and the valley floor share one lawn: the same functions, the same
+// photographs, the same lamps of the sky. Only distant slopes keep the broad
+// landscape colours. Needs four more textures than the plain version.
+const lawnParts=GD.lawnShader(['microMap','surface','lightness','coatPhoto','terrainGrass','terrainSoil']);
+const terrainLawnFS=terrainFS.replace('void main(){',()=>`
+uniform sampler2D uNoiseMap,uSurface,uRelief,uWildlife;
+uniform float uPhotoMaterials,uWildlifeOn,uHasRelief,uLawn,uFogD;
+uniform vec3 uSun,uSunC,uSky,uGnd,uFog;
+`+lawnParts+`
+float walked(vec3 m){
+ vec2 st=(p.xz+vec2(1361.5,809.))/800.;
+ float zone=1.-smoothstep(.46,.498,max(abs(st.x-.5),abs(st.y-.5)));
+ float climb=texture2D(leaf,clamp((p.xz+vec2(1274.,1334.))/vec2(2600.,1300.),.002,.998)).b;
+ float track=clamp(climb*1.46+texture2D(leaf,clamp(st,.002,.998)).g*zone*1.65-.24+.30*(texture2D(uNoiseMap,p.xz*.79).b-.5),0.,1.);
+ return smoothstep(.30,.70,max(track,.56*m.b*(1.-smoothstep(-130.,-62.,p.z+34.))));
+}
+vec3 meadowLawn(vec3 alpine,float near,float walk,float shadow,float S,float d){
+ vec2 q=p.xz+vec2(1274.,34.);
+ vec3 g=terrainGrass(q,d),N=normalize(n);
+ if(uHasRelief>.5&&d<46.&&uClimate<4.5){
+   float k0=1.-smoothstep(12.,46.,d);
+   vec3 m=microMap(vec2(2.,0.),q*.79),k=microMap(vec2(2.,0.),mat2(.62,.785,-.785,.62)*q*1.7);
+   vec2 lean=m.xy*.62+k.xy*.42;
+   N=normalize(N+vec3(lean.x,0.,lean.y)*k0*.95);
+   g*=1.+k0*(.55*dot(lean,normalize(uSun.xz+.001))-.42*dot(lean,lean));
+ }
+ if(walk>.01&&uClimate<4.5)g=mix(g,mix(terrainSoil(q,d),vec3(.51,.46,.37),.46),walk);
+ else g*=mix(vec3(1.),vec3(.86,.885,.92),walk);
+ vec3 L=uSunC*max(dot(N,uSun),0.)*mix(sunAccess,1.,S)+mix(uGnd,uSky,N.y*.5+.5);
+ g*=L*mix(vec3(.29,.375,.463),vec3(1.),shadow);
+ g=max(g*vec3(1.012,1.006,1.)-vec3(.006,.004,.003),vec3(.006));
+ g=mix(g,vec3(.72)+.28*(1.-exp(-max(g-.72,vec3(0.))*3.57)),step(vec3(.72),g));
+ g=mix(air(g,r),mix(g,uFog,1.-exp(-d*uFogD)),S);
+ return mix(alpine,g,near);
+}
+void main(){
+ // Level meadow close by needs nothing of the rock, snow and forest layers.
+ float flat0=smoothstep(.970,.982,normalize(n).y)*smoothstep(1.55,1.72,p.y)*(1.-smoothstep(14.,16.,p.y))*uLawn*(1.-mirrorPass);
+ if(flat0>.999){
+  float d0=length(r),S0=smoothstep(-130.,-42.,p.z+34.);
+  if(d0<mix(80.,330.,S0)){
+   vec3 m0=texture2D(control,(p.xz+vec2(1600.,2700.))/vec2(3200.,4000.)).rgb;
+   vec2 s0=(p.xz+vec2(1361.5,809.))/800.;
+   float shade0=mix(1.,texture2D(leaf,clamp(s0,.002,.998)).r,1.-smoothstep(.46,.498,max(abs(s0.x-.5),abs(s0.y-.5))));
+   float feet0=length((p-player)*vec3(1.8,4.,1.8));
+   gl_FragColor.rgb=meadowLawn(vec3(0.),1.,walked(m0),mix(1.,shade0,min(1.,lighting.x)),S0,d0)*(1.-fade*.45*exp(-feet0*feet0*2.7));gl_FragColor.a=1.;
+   return;
+  }
+ }`).replace(/gl_FragColor=vec4\(([^;]+)\);/,(_,v)=>`vec4 land=vec4(${v});
+ float S=smoothstep(-130.,-42.,p.z+34.);
+ float field=(1.-max(onrock,snow*step(uClimate,4.5)))*(1.-beach)*(1.-belt)*smoothstep(.62,.95,normalize(n).y)*uLawn*(1.-mirrorPass);
+ field=max(field,flat0)*(1.-smoothstep(mix(80.,330.,S),mix(230.,1000.,S),d));
+ if(field>.004)land.rgb=meadowLawn(land.rgb,field,walked(m),mix(1.,lit,min(1.,lighting.x)),S,d)*(1.-field*fade*.45*exp(-feet*feet*2.7));
+ gl_FragColor=land;`);
 const ridgeFS=pr+`varying vec3 p,n,r;varying float ao,sunAccess;
 uniform sampler2D stone,control;
 uniform float city;uniform vec3 haze;uniform float night;
@@ -29948,6 +30039,7 @@ function house(R,vp,eye,dir){
  for(const b of m.batches){
   const under=b.mat>99,k=b.mat%100;
   const dx=b.x-x,dy=b.y-y,dz=b.z-z,dist=Math.hypot(dx,dy,dz);
+  if(k===31&&R.g.alpine?.t.u.uLawn!=null)continue;
   if(outside(-dz,dy,dx,b.r+.2))continue;
   if((k>=45||k>32&&k<=37)&&dist>b.r+36)continue;
   if(distance>58&&(k===0||k===12||k===13||k>=22&&k<31||k>=38&&k!==40||under))continue;
@@ -30280,7 +30372,7 @@ A.plantVerge=function*(sc){
  }
  sc.trailFoliage=true
 };
-(GD.shaderBook||=[]).push([vs,ridgeFS,['a','b','c']],[vhouse,fhouse,['a','b','c','d']],[vs,terrainFS,['a','b','c']],[vtree,ftree,['a','b','c']],[vfar,ffar,['a','b','c']],[vw,fw,['a']],[vb,fb,['a','b','c','d']]);
+(GD.shaderBook||=[]).push([vs,ridgeFS,['a','b','c']],[vhouse,fhouse,['a','b','c','d']],[vs,terrainLawnFS,['a','b','c']],[vtree,ftree,['a','b','c']],[vfar,ffar,['a','b','c']],[vw,fw,['a']],[vb,fb,['a','b','c','d']]);
 A.warm=function*(g){
  if(g.alpine||!A.scene||!g.gl.canvas)return;
  // An interrupted tour can resume the same uploads without duplicate allocations.
@@ -30291,7 +30383,7 @@ function* buildAlps(g){
  const gl=g.gl,s=A.scene;
  const land=yield* gridParts(g,s.land,false);
  yield 0;
- const t=C(gl,vs,terrainFS,['a','b','c'],[3,3,2]),trees=C(gl,vtree,ftree,['a','b','c'],[3,3,3]),far=C(gl,vfar,ffar,['a','b','c'],[3,2,1]);
+ const t=C(gl,vs,gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>=12?terrainLawnFS:terrainFS,['a','b','c'],[3,3,2]),trees=C(gl,vtree,ftree,['a','b','c'],[3,3,3]),far=C(gl,vfar,ffar,['a','b','c'],[3,2,1]);
  const wt=C(gl,vw,fw,['a'],[4]),nw=GD.valley183.nw,wb=g.buffer(new Float32Array(new Int16Array(s.water,0,nw*4)));
  const wi=new Uint16Array(s.water,nw*8);
  const outliers=[],rng=GD.U.rand(9288),tier=GD.Display.tier();
@@ -30364,7 +30456,7 @@ function townPatch(M,x,z){
  const paths=Object.values(M.R.addresses).filter(a=>near(a.x,a.y,42)&&a.clear&&a.approach);
  const streets=M.edges.filter(e=>Math.abs(x-e.ax-e.ux*e.L*.5)<Math.abs(e.ux*e.L*.5)+24&&Math.abs(z-e.ay-e.uy*e.L*.5)<Math.abs(e.uy*e.L*.5)+24);
  const clear=(x,z)=>{
-   if(x< -17||x>1590||z< -32||z>649)return false;
+   if(x< -17||x>1590||z< -38.6||z>649)return false;
    for(const a of sites){
      if(L.openGate(a)){
        if(L.parkPath(a,x,z)||Math.abs(x-a.x)<11&&Math.abs(z-a.y)<5)return false;
@@ -30476,12 +30568,15 @@ function meadow(R,h,t,eye){
    if(d>215&&performance.now()-started>3.1)break;
    let rand=GD.U.rand((i*93841+j*52219)|0),n=0;
    const town=j*12+A.oz>=-39,by=town?A.datum:A.ground(i*12+6,j*12+6);
+   const lanes=A.lanes(R.W.M).filter(([a,b,c,e])=>{const X=i*12+6+A.ox,Z=j*12+6+A.oz;return X>Math.min(a,c)-10&&X<Math.max(a,c)+10&&Z>Math.min(b,e)-10&&Z<Math.max(b,e)+10});
+   const onLane=(x,z)=>lanes.some(([a,b,c,d])=>{const u=c-a,v=d-b,t=Math.max(0,Math.min(1,((x-a)*u+(z-b)*v)/(u*u+v*v||1)));return (x-a-t*u)**2+(z-b-t*v)**2<1.5});
    const accept=town?townPatch(R.W.M,i*12+6+A.ox,j*12+6+A.oz):null;
    const anchors=[],flowerRng=GD.U.rand((i*91337+j*141433+8027)|0);
    const push=(x,y,z,tone,bend=0,light=0)=>{b[n++]=(x-i*12)*8000;b[n++]=(y-by)*8000;b[n++]=(z-j*12)*8000;
      b[n++]=0;b[n++]=127;b[n++]=0;b[n++]=bend*2048;b[n++]=light*2048;b[n++]=tone};
    for(let c=0;c<max;c++){
     const x=(i+rand())*12,z=(j+rand())*12,X=x+A.ox,Z=z+A.oz,y=A.ground(x,z),tone=.66+.42*rand()+.083*Math.sin(.63*x+.26*z)+.045*Math.sin(.44*z-.71*x);
+    if(lanes.length&&onLane(X,Z))continue;
     if(town){if(!accept(X,Z))continue}
     else if(GD.Schloss.paved(X,Z)||z>=-69||y<.3||y>525||A.path(X,Z,2.14)||A.road(X,Z)<9.26||
        Math.abs(X-279.4)<5.2&&Math.abs(Z+212)<14.7||parking.some(p=>Math.abs(X-p.x)<7.8&&Math.abs(Z-p.y)<15.8)||
@@ -30489,7 +30584,7 @@ function meadow(R,h,t,eye){
     if(spring&&anchors.length<21&&flowerRng()<.068)anchors.push([x,z]);
     let size=(town?.047+.069*rand():.07+.125*rand())*(1.+.25*Math.sin(x*2.08+z*.51));
     for(let n=0;n<6;n++){
-     let a=rand()*6.28,dx=Math.sin(a),dz=Math.cos(a),r=rand()*.224,xx=x+dx*r,zz=z+dz*r,yy=town?A.datum-.005:A.ground(xx,zz)-.012;
+     let a=rand()*6.28,dx=Math.sin(a),dz=Math.cos(a),r=rand()*.224,xx=x+dx*r,zz=z+dz*r,yy=town?A.datum-.005+(zz<-68?A.surface(xx+A.ox,zz+A.oz):0):A.ground(xx,zz)-.012;
      push(xx-.016*dz,yy,zz+.016*dx,.61*tone);
      push(xx+.016*dz,yy,zz-.016*dx,.74*tone);
      push(xx+dx*size*.43+.032,yy+size*(.6+rand()),zz+dz*size*.55,1.17*tone,size)
@@ -30555,6 +30650,13 @@ function scenery(R,h,vp,eye,e,reflect){
  const t=h.t,u=t.u;g.use(t,h.land.mesh);
  [h.texs[0],h.cliff,...h.texs.slice(1,6),h.texs[8]].forEach((a,i)=>sampler(gl,u[['control','stone','grass','alpine','gravel','bump','leaf','micro'][i]],i,a));
  const p=R.W.player;gl.uniform3f(u.player,p.x-A.ox,(p.altitude||0)+A.datum,p.y-A.oz);gl.uniform1f(u.fade,R.cam.inside?0:1);gl.uniform1f(u.mirrorPass,reflect?1:0);gl.uniform1f(u.dark,e.night);
+ if(u.uLawn!=null){
+  const ok=g.material&&g.surfaces&&g.wildlife,relief=!!g.relief&&GD.Display.tier()!==1&&GD.S.life?.studio?.materials!==0;
+  sampler(gl,u.uNoiseMap,8,g.material);sampler(gl,u.uSurface,9,g.surfaces);sampler(gl,u.uRelief,10,relief?g.relief:g.surfaces);sampler(gl,u.uWildlife,11,g.wildlife);
+  gl.uniform1f(u.uLawn,ok?1:0);gl.uniform1f(u.uHasRelief,relief?1:0);gl.uniform1f(u.uPhotoMaterials,g.photoMaterials?1:0);gl.uniform1f(u.uWildlifeOn,g.wildlifeReady?1:0);
+  for(const [k,v] of [['uSun',e.sun],['uSunC',e.sunC],['uSky',e.sky],['uGnd',e.gnd],['uFog',e.fog]])gl.uniform3fv(u[k],v);
+  gl.uniform1f(u.uFogD,e.fogD);gl.activeTexture(gl.TEXTURE0)
+ }
  ground(g,t,h.land,vp,eye,d,false);
  g.use(h.far,h.f);const v=h.far.u;daylight(g,v);GD.Wind.bind(gl,v,R.W,A.ox,A.oz);
  gl.uniformMatrix4fv(v.vp,false,vp);gl.uniform3fv(v.eye,eye);gl.uniform1f(v.dark,e.night);sampler(gl,v.atlas,0,h.forest||g.pine||g.material);g.draw(h.far,h.f);
