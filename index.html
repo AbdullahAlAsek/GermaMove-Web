@@ -2433,7 +2433,15 @@ W.step = function (dt) {
       GD.stepBalance(a,dt)
     }
   });
-  this.peds.forEach(function (p) { if (!p.gone) self.stepPed(p, dt); });
+  // Distant walkers in the open city move every fourth step, with the time added
+  // up. People crossing a road and everybody near the player keep full accuracy.
+  var me = this.mis.life && this.player, turn = this.pedTurn = ((this.pedTurn || 0) + 1) % 4;
+  this.peds.forEach(function (p, i) {
+    if (p.gone) return;
+    var d = dt + (p.held || 0);
+    if (me && p.state !== 'cross' && !p.spec.board && Math.abs(p.x - me.x) + Math.abs(p.y - me.y) > 90 && (turn + i) % 4) { p.held = d; return; }
+    p.held = 0; self.stepPed(p, d);
+  });
   if (this.player) GD.stepPlayer(this, dt);
   if(this.player&&this.player.support!==undefined) GD.stepBalance(this.player,dt);
   if (this.player) GD.checkRules(this, dt);
@@ -6679,8 +6687,15 @@ B.nearData=function(group){
  const data=[];for(const spec of group.specs||[])detailTree(data,spec,group.tier);
  return new Float32Array(data);
 };
-B.nearBuffer=function(g,group){
- if(!group.buf?.buf)group.buf=g.buffer(B.nearData(group));
+// Time budget for meshes that are built while the game is running. One mesh per
+// frame is always allowed; the rest follow in the next frames.
+GD.Warm={
+ until:0,built:0,pending:0,
+ begin(ms){this.until=performance.now()+ms;this.built=0;this.pending=0},
+ may(always){if(always||!this.built||performance.now()<this.until){this.built++;return true}this.pending++;return false}
+};
+B.nearBuffer=function(g,group,always){
+ if(!group.buf?.buf){if(!GD.Warm.may(always))return null;group.buf=g.buffer(B.nearData(group))}
  return group.buf;
 };
 B.releaseNear=function(g,group){
@@ -9983,7 +9998,11 @@ C.draw=function(renderer,vp,eye,dir,env,lights,main){
    let near=main&&d<(renderer.capturing?45:renderer.scale<.8?18:30)**2;
    let key=p.key+(near?'high':'low'),mesh=g.outfits[key];
    if(mesh&&mesh.rev!==p.o.rev){gl.deleteBuffer(mesh.buf);mesh=null}
-   if(!mesh){mesh=g.outfits[key]=g.buffer(geometry(p.o,near));mesh.rev=p.o.rev}
+   if(!mesh&&!GD.Warm.may(renderer.capturing||d<144)){
+     // Show the other detail level for a moment; otherwise wait one frame.
+     mesh=g.outfits[p.key+(near?'low':'high')];
+     if(!mesh||mesh.rev!==p.o.rev)continue
+   }else if(!mesh){mesh=g.outfits[key]=g.buffer(geometry(p.o,near));mesh.rev=p.o.rev}
    if(!bound){
     g.use(pr,mesh);
     gl.uniformMatrix4fv(u.uVP,false,vp);
@@ -11689,6 +11708,18 @@ RP.prepare=function(W,budget=12){
  do{next=q.steps.next();if(next.done){this.preparing=null;this.completeScene(W,q.sc,q.t0);return true}if(next.value==="waitingForLand"){this.phase="mountains";return false}this.phase=next.value}while(performance.now()-start<budget);
  return false;
 };
+// Behind the loading screen the mountains are finished without drawing frames.
+RP.prepareLand=function(budget=14){
+ const sc=this.sc;
+ if(!sc.landLater||GD.Alps.failed)return true;
+ if(!GD.Alps.scene){GD.Alps.stream();return false}
+ const end=performance.now()+budget;
+ if(!sc.landWork)sc.landWork=terrainSteps(sc);
+ do{
+   if(sc.landWork.next().done){sc.landLater=false;sc.landWork=null;sc.cityKey=this.cityKey(sc.W);return true}
+ }while(performance.now()<end);
+ return false
+};
 RP.discard=function(){try{this.preparing?.steps.return();this.g.gl.getExtension('WEBGL_lose_context')?.loseContext()}catch(_){}this.preparing=null;this.citySlot=null;this.sc=null;this.W=null};
 function mm3(A, B) { var C = new Array(9); for (var c = 0; c < 3; c++) for (var r = 0; r < 3; r++) C[c * 3 + r] = A[r] * B[c * 3] + A[3 + r] * B[c * 3 + 1] + A[6 + r] * B[c * 3 + 2]; return C; }
 function rotY(d) { var c = Math.cos(d), s = Math.sin(d); return [c, 0, -s, 0, 1, 0, s, 0, c]; }
@@ -12334,6 +12365,7 @@ RP.uniLit = function (pr, vp, eye, e, lights) {
 };
 RP.render = function (W, dt) {
   var t0 = performance.now();
+  GD.Warm.begin(this.warming?110:5);
   if (!this.sc || this.W !== W) this.build(W);
   this.resize();
   var g = this.g, gl = g.gl, sc = this.sc, H = sc.H, cam = this.cam;
@@ -12802,7 +12834,7 @@ RP.drawCity=function(vp,eye,e,shadows,main,lights,shadeSpan=0){
             gl.uniform2f(u.uLeafRange,group.near&&tier===2?(mobile?22:34):group.near&&tier===1?(mobile?52:78):0,group.near&&tier===2?(mobile?38:60):group.near&&tier===1?(mobile?82:130):0);
             gl.bindTexture(gl.TEXTURE_2D,group.photo?g.plants:group.needle?(sc.snowy?g.snowNeedles:g.needles):g.spray)
           }
-          g.draw(pr,group.near?GD.Berlin.nearBuffer(g,group):group.buf)
+          const mesh=group.near?GD.Berlin.nearBuffer(g,group,this.capturing):group.buf;if(mesh)g.draw(pr,mesh)
         }else if(main&&group.near&&x*x+z*z>(radius+16)**2){
           GD.Berlin.releaseNear(g,group)
         }
@@ -19399,6 +19431,19 @@ function compatibilityView(){
  if(H.b_cam)H.b_cam.remove();H.mirror.style.display='none';if(H.ck)H.ck.remove();
  G.last=0;G.acc=0;if(H.loadText)H.loadText.textContent=tr('Kompatibilitätsmodus …','Compatibility mode …');
 }
+// Keep the loading screen until people, trees, textures and shaders are ready
+// and several frames in a row arrive evenly. Eight seconds is the upper limit.
+function sceneWarm(ts){
+  const R=G.R3,g=R.g;
+  if(!H.warm){H.warm={from:performance.now(),last:0,gap:0,even:0};R.warming=true;H.loadText.textContent=tr('Gleich geht es los','Almost ready')+' …'}
+  const q=H.warm,gap=q.last?ts-q.last:0;
+  const busy=GD.Warm.pending||g.stockPending||g.ridge&&(!g.ridge.stone||!g.ridge.control);
+  const even=gap>0&&(gap<45||q.gap>0&&Math.abs(gap-q.gap)<q.gap*.25);
+  q.last=ts;q.gap=gap;q.even=!busy&&even?q.even+1:0;
+  if(q.even<4&&performance.now()-q.from<8000)return false;
+  H.warm=null;R.warming=false;R.ftimes=[];H.settle=ts+3000;G.last=0;G.acc=0;
+  return true
+}
 function frame(ts) {
   G.raf = requestAnimationFrame(frame);
   var W = G.W; if (!W) return;
@@ -19410,10 +19455,17 @@ function frame(ts) {
   if(G.use3d&&G.R3&&H.loader){
    try{
     if(G.R3.g.gl.isContextLost?.())throw Error('WebGL context lost');
+    // Unpack the mountains beside the city, not during the first minute of play.
+    if(W.M.def.life&&!H.land){H.land=true;GD.Alps.stream()}
     if(!G.R3.prepare(W)){
      const phase={mountains:['Alpen und Bergsee','Alps and lake'],shorelines:['Flussufer','Riverbank'],textures:['Texturen','Textures'],roads:['Straßen','Roads'],buildings:['Gebäude','Buildings'],trees:['Natur','Nature'],districts:['Stadtviertel','Districts'],finishing:['Letzte Schritte','Finishing']}[G.R3.phase];
      if(phase)H.loadText.textContent=tr(...phase)+' …';
      return;
+    }
+    // Slow phones start with the distant ridge after ten seconds at the latest.
+    if(H.land&&!H.warm){
+     H.landFrom||=performance.now();
+     if(performance.now()-H.landFrom<10000&&!G.R3.prepareLand()){H.loadText.textContent=tr('Alpen und Bergsee','Alps and lake')+' …';return}
     }
    }catch(e){console.error('City graphics:',e);compatibilityView()}
    G.last=0;G.acc=0;
@@ -19429,16 +19481,18 @@ function frame(ts) {
   }
   var run = !waitingForBelt && !G.paused && !G.modal && !W.pending && !W.freeze && !W.freezeStart && !W.done;
   roadSound(W,run);
-  if(W.replay)run=false;
+  if(W.replay||H.warm)run=false;
   if (run) {
+    // Do not chase lost time directly after loading.
+    const most=ts<(H.settle||0)?2:6;
     G.acc += dt; var n = 0;
-    while (G.acc+1e-9 >= DT && n < 6) {
-      if(G.use3d && (G.acc < 2*DT-1e-9 || n===5)){
+    while (G.acc+1e-9 >= DT && n < most) {
+      if(G.use3d && (G.acc < 2*DT-1e-9 || n===most-1)){
         recordPose(W.player);W.agents.forEach(recordPose);W.peds.forEach(recordPose);
       }
       GD.stepGame(W, DT); G.acc=Math.max(0,G.acc-DT); n++; if (W.done) break;
     }
-    if (n >= 6) G.acc = 0;
+    if (n >= most) G.acc = 0;
   }
   GD.X.before(W,dt,run);
   GD.Residence.autosave(W,run);
@@ -19467,6 +19521,7 @@ function frame(ts) {
     G.R.draw(W, G.cam);
     drawExtra(W);
   }
+  if(H.loader&&G.use3d&&G.R3&&!sceneWarm(ts))return;
   GD.X.after(W,dt);
   if(H.loader){H.loader.remove();H.loader=null;}
   if(H.reveal){const fade=H.reveal;H.reveal=null;fade.classList.add('open');setTimeout(()=>fade.remove(),590)}
